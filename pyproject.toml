@@ -10,8 +10,24 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies=[]
 
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "ruff"]
+
 [project.scripts]
 impact-analyzer = "impact_analyzer.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/impact_analyzer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+]
