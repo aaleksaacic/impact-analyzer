@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "impact-analyzer"
+version = "0.1.0"
+description = "Dependency graph of the program code and impact analysis"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies=[]
+
+[project.scripts]
+impact-analyzer = "impact_analyzer.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/impact_analyzer"]
