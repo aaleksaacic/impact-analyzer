@@ -56,6 +56,13 @@ class UnresolvedCall:
     line: int
 
 
+@dataclass(frozen=True)
+class FileError:
+    file: str
+    line: Optional[int]
+    message: str
+
+
 @dataclass
 class ScanResult:
     files: List[File] = field(default_factory=list)
@@ -63,3 +70,4 @@ class ScanResult:
     functions: List[Function] = field(default_factory=list)
     relations: List[Relation] = field(default_factory=list)
     unresolved_calls: List[UnresolvedCall] = field(default_factory=list)
+    errors: List[FileError] = field(default_factory=list)
