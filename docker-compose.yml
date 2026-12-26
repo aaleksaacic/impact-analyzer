@@ -1,0 +1,22 @@
+services:
+  neo4j:
+    image: neo4j:2026.11.0-community
+    environment:
+      # Only applied on first start, while the data volume is still empty.
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env}"
+      NEO4J_PLUGINS: '["graph-data-science"]'
+    ports:
+      - "127.0.0.1:7474:7474" # Browser
+      - "127.0.0.1:7687:7687" # Bolt
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:7474"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+volumes:
+  neo4j_data:
+  neo4j_logs:
