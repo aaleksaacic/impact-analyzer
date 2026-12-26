@@ -3,7 +3,6 @@ from typing import Literal, Optional
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 DEFAULT_MODELS = {
     "ollama": "gemma3:4b",
     "google": "gemini-3.8-flash"
