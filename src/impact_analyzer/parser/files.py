@@ -49,7 +49,7 @@ class ParsedFile:
     tree: ast.Module
 
 
-def is_python_file(path: Path) -> bool:
+def _is_python_file(path: Path) -> bool:
     """
     Check whether a path has the ``.py`` extension.
 
@@ -62,7 +62,7 @@ def is_python_file(path: Path) -> bool:
     return path.suffix == ".py"
 
 
-def get_module_name(file: Path, project_path: Path) -> str:
+def _get_module_name(file: Path, project_path: Path) -> str:
     """
     Build the dotted module name of a file from its path.
 
@@ -102,7 +102,11 @@ def _should_skip(directory: Path) -> bool:
         True for a directory listed in ``SKIPPABLE_DIRECTORIES``, a virtual environment with
         any name, or a symbolic link, which could lead to an endless loop.
     """
-    return directory.name in SKIPPABLE_DIRECTORIES or directory.is_symlink() or (directory / "pyvenv.cfg").is_file()
+    return (
+        directory.name in SKIPPABLE_DIRECTORIES or
+        directory.is_symlink() or
+        (directory / "pyvenv.cfg").is_file()
+    )
 
 
 def _discover_files(path: Path) -> List[Path]:
@@ -128,7 +132,7 @@ def _discover_files(path: Path) -> List[Path]:
 
             files.extend(_discover_files(item))
 
-        if item.is_file() and is_python_file(item):
+        if item.is_file() and _is_python_file(item):
             files.append(item)
 
     return files
@@ -155,7 +159,7 @@ def _parse_file(file: Path, project_path: Path) -> ParsedFile:
     """
     content = file.read_bytes()
     tree = ast.parse(content, filename=str(file))
-    module = get_module_name(file, project_path)
+    module = _get_module_name(file, project_path)
 
     return ParsedFile(
         file=File(
