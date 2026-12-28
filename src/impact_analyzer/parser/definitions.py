@@ -9,7 +9,7 @@ from impact_analyzer.models import Class, Function
 from impact_analyzer.parser.files import ParsedFile
 
 
-def _get_start_line(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+def get_start_line(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     """
     Get the first line of a definition, including its decorators.
 
@@ -38,7 +38,7 @@ def _map_class_node(parent: str, file: str, node: ast.ClassDef) -> Class:
         id=f"{parent}.{node.name}",
         name=node.name,
         file=file,
-        start_line=_get_start_line(node),
+        start_line=get_start_line(node),
         end_line=node.end_lineno,
     )
 
@@ -63,7 +63,7 @@ def _map_func_node(
         id=f"{parent}.{node.name}",
         name=node.name,
         file=file,
-        start_line=_get_start_line(node),
+        start_line=get_start_line(node),
         end_line=node.end_lineno,
     )
 
