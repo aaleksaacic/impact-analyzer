@@ -70,6 +70,7 @@ Neo4j Community with the Graph Data Science (GDS) plugin runs in Docker.
 | Start and wait until ready | `docker compose up -d --wait` |
 | Stop, keep the data | `docker compose down` |
 | Show logs | `docker compose logs neo4j` |
+| Check the connection | `impact-analyzer check-db` |
 
 - Browser: http://localhost:7474 (user `neo4j`)
 - Bolt: `bolt://localhost:7687`
@@ -142,7 +143,7 @@ src/impact_analyzer/
   models.py       shared data models
   sources/        reading local projects (planned)
   parser/         code parsing
-  graph/          storing the graph in Neo4j (planned)
+  graph/          connection to Neo4j; storing the graph (planned)
   queries/        graph queries (planned)
   simulation/     change impact simulation (planned)
   llm/            Ollama and Google clients (planned)
@@ -157,6 +158,10 @@ docker-compose.yml
 
 ```powershell
 python -m pytest
+python -m pytest -m database
 ruff check .
 ruff format .
 ```
+
+The first command skips the tests that need the database. The second one runs only those, so
+start the database before it.
