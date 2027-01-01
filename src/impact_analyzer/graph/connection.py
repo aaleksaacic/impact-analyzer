@@ -4,9 +4,10 @@ Connection to the Neo4j database.
 
 import logging
 import sys
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
 
-from neo4j import Driver, GraphDatabase, Query
+from neo4j import Driver, GraphDatabase, Query, Transaction
 from neo4j.exceptions import (
     AuthError,
     ConfigurationError,
@@ -140,6 +141,24 @@ class ConnectionDB:
             sys.exit(_get_message(error, self.uri))
 
         return [record.data() for record in records]
+
+    @contextmanager
+    def transaction(self) -> Iterator[Transaction]:
+        """
+        Open a transaction for several queries. Use it in a ``with`` block.
+
+        At the end of the block all changes are saved. If anything in it fails, none are. If
+        the connection was lost, the program prints what to do and exits with code 1.
+
+        Yields:
+            The open transaction.
+        """
+        try:
+            with self.driver.session(database=self.database) as session:
+                with session.begin_transaction() as tx:
+                    yield tx
+        except (ServiceUnavailable, SessionExpired, AuthError) as error:
+            sys.exit(_get_message(error, self.uri))
 
     def close(self):
         self.driver.close()
