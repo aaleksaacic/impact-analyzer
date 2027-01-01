@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set
 
+from impact_analyzer.models import Relation, RelationType
 from impact_analyzer.parser.definitions import extract_definitions
 from impact_analyzer.parser.files import ParsedFile
 
@@ -198,3 +199,41 @@ def resolve_imports(files: List[ParsedFile]) -> Dict[str, Dict[str, ImportedName
             )
 
     return resolved
+
+
+def extract_imports(files: List[ParsedFile]) -> List[Relation]:
+    """
+    Extract the import relations between the files of a project.
+
+    Each import leads to the file it names, e.g. to an ``__init__.py`` and not to the file
+    whose names it re-exports. Star imports are included, external modules are left out.
+
+    Args:
+        files: Parsed files of the project.
+
+    Returns:
+        ``IMPORTS`` relations from the ID of a file to the ID of the file it imports, one for
+        each pair.
+    """
+    file_ids = {parsed.module: parsed.file.id for parsed in files}
+    pairs = {}
+
+    for parsed in files:
+        for node in ast.walk(parsed.tree):
+            targets = []
+            if isinstance(node, ast.Import):
+                targets = [file_ids.get(_strip_src(alias.name)) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = _get_base_module(node, parsed.file.package)
+                if base is None:
+                    continue
+                targets = [
+                    file_ids.get(_Import(base, alias.name).target) or file_ids.get(base)
+                    for alias in node.names
+                ]
+
+            for target in targets:
+                if target and target != parsed.file.id:
+                    pairs[(parsed.file.id, target)] = None
+
+    return [Relation(RelationType.IMPORTS, source, target) for source, target in pairs]

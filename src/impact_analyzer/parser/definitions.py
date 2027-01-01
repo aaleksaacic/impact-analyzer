@@ -5,7 +5,7 @@ Extraction of the classes and functions defined in parsed Python files.
 import ast
 from typing import List, Tuple
 
-from impact_analyzer.models import Class, Function
+from impact_analyzer.models import Class, Function, Relation, RelationType
 from impact_analyzer.parser.files import ParsedFile
 
 
@@ -125,3 +125,26 @@ def extract_definitions(files: List[ParsedFile]) -> Tuple[List[Class], List[Func
         functions.extend(file_functions)
 
     return classes, functions
+
+
+def extract_containment(classes: List[Class], functions: List[Function]) -> List[Relation]:
+    """
+    Connect the classes and functions with the file or the class that contains them.
+
+    Args:
+        classes: Classes of the project.
+        functions: Functions and methods of the project.
+
+    Returns:
+        ``CONTAINS`` relations. The source is the ID of the outer class for methods and nested
+        classes, and the ID of the file for everything else.
+    """
+    class_files = {(cls.id, cls.file) for cls in classes}
+    pairs = {}
+
+    for definition in [*classes, *functions]:
+        parent = definition.id.rpartition(".")[0]
+        in_class = (parent, definition.file) in class_files
+        pairs[(parent if in_class else definition.file, definition.id)] = None
+
+    return [Relation(RelationType.CONTAINS, source, target) for source, target in pairs]
