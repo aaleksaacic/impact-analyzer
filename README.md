@@ -143,7 +143,7 @@ src/impact_analyzer/
   models.py       shared data models
   sources/        reading local projects (planned)
   parser/         code parsing
-  graph/          connection to Neo4j; storing the graph (planned)
+  graph/          connection to Neo4j and graph schema; storing the graph (planned)
   queries/        graph queries (planned)
   simulation/     change impact simulation (planned)
   llm/            Ollama and Google clients (planned)
