@@ -3,10 +3,11 @@ Resolution of names, variables and class fields to the classes and functions of 
 """
 
 import ast
+import builtins
 from dataclasses import dataclass, field, replace
-from typing import Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from impact_analyzer.models import Class, Function, Relation, RelationType
+from impact_analyzer.models import Class, Function, Relation, RelationType, UnresolvedReason
 from impact_analyzer.parser.definitions import get_start_line
 from impact_analyzer.parser.files import ParsedFile
 from impact_analyzer.parser.imports import ImportedName
@@ -17,6 +18,21 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 IMPLICIT_CLASS_METHODS = {"__new__", "__init_subclass__", "__class_getitem__"}
 UNION_TYPES = {"Optional", "Union"}
 WRAPPER_TYPES = {"Annotated", "ClassVar", "Final"}
+TYPING_MODULES = {"abc", "typing", "typing_extensions"}
+TYPING_COLLECTIONS = {"Dict", "FrozenSet", "List", "Set", "Text", "Tuple"}
+OPAQUE_BUILTINS = {"object", "super", "type"}
+LITERALS = (
+    ast.Constant,
+    ast.Dict,
+    ast.DictComp,
+    ast.GeneratorExp,
+    ast.JoinedStr,
+    ast.List,
+    ast.ListComp,
+    ast.Set,
+    ast.SetComp,
+    ast.Tuple,
+)
 
 
 @dataclass(eq=False)
@@ -242,6 +258,44 @@ def _is_none(node: Optional[ast.expr]) -> bool:
     return isinstance(node, ast.Constant) and node.value is None
 
 
+def _unpack_annotation(node: ast.expr) -> List[ast.expr]:
+    """
+    Get the types that an annotation consists of.
+
+    Names in quotes are parsed, and ``Optional``, ``Union``, ``|`` and wrappers such as
+    ``Final`` are taken apart.
+
+    Args:
+        node: Annotation.
+
+    Returns:
+        The types without ``None``. Empty if a name in quotes is not valid Python.
+    """
+    if _is_none(node):
+        return []
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            return _unpack_annotation(ast.parse(node.value.strip(), mode="eval").body)
+        except (SyntaxError, ValueError):
+            return []
+
+    members = None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        members = [node.left, node.right]
+    elif isinstance(node, ast.Subscript):
+        name = (get_dotted_name(node.value) or "").rpartition(".")[2]
+        elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if name in UNION_TYPES:
+            members = elements
+        elif name in WRAPPER_TYPES:
+            members = elements[:1]
+
+    if members is None:
+        return [node]
+    return [part for member in members for part in _unpack_annotation(member)]
+
+
 class TypeResolver:
     """
     Finds the project classes and functions that the expressions in the code refer to.
@@ -273,6 +327,9 @@ class TypeResolver:
         self._parents: Dict[str, List[str]] = {}
         self._mro: Dict[str, List[str]] = {}
         self._types: Dict[Variable, Optional[str]] = {}
+        self._origins: Dict[Variable, Optional[UnresolvedReason]] = {}
+        self._with_external_parent: Set[str] = set()
+        self._builtin_parents: Dict[str, List[type]] = {}
         self._module_variables: Dict[str, Dict[str, Variable]] = {}
         self._fields: Dict[str, Dict[str, Variable]] = {cls.id: {} for cls in classes}
 
@@ -290,6 +347,7 @@ class TypeResolver:
                     cls = by_position.get((p_file.file.id, get_start_line(node)))
                     if cls:
                         self._collect_fields(cls.id, node, p_file.module)
+                        self._collect_foreign_parents(cls.id, node, p_file.module)
 
     def _collect_module_variables(self, p_file: ParsedFile) -> None:
         """
@@ -402,6 +460,20 @@ class TypeResolver:
             (c for c in candidates if c in self._function_ids or c in self._class_ids), None
         )
 
+    def resolve_class(self, node: ast.expr, scope: Scope) -> Optional[str]:
+        """
+        Find the class that a plain or dotted name refers to.
+
+        Args:
+            node: Expression with the name, e.g. ``Repo`` or ``repo.Repo``.
+            scope: Scope of the expression.
+
+        Returns:
+            ID of the class, or None if the name is not a class of the project.
+        """
+        target = self.resolve_name(node, scope)
+        return target if target in self._class_ids else None
+
     def resolve_created_class(self, call: ast.Call, scope: Scope) -> Optional[str]:
         """
         Find the class whose object a call creates.
@@ -418,8 +490,7 @@ class TypeResolver:
             if variable and variable.is_class:
                 return self._get_variable_type(variable)
 
-        target = self.resolve_name(call.func, scope)
-        return target if target in self._class_ids else None
+        return self.resolve_class(call.func, scope)
 
     def _get_mro(self, class_id: str, path: Tuple[str, ...] = ()) -> List[str]:
         """
@@ -445,7 +516,6 @@ class TypeResolver:
 
         while pending:
             heads = [order[0] for order in pending]
-            # Code that Python would reject has no valid head, the first one is then used.
             head = next((h for h in heads if all(h not in o[1:] for o in pending)), heads[0])
             result.append(head)
             pending = [[cls for cls in order if cls != head] for order in pending]
@@ -480,15 +550,15 @@ class TypeResolver:
 
         return None
 
-    def _get_field_type(self, class_id: str, name: str) -> Optional[str]:
+    def _find_field(self, class_id: str, name: str) -> Optional[Variable]:
         """
-        Get the type of a field defined in a class or in its parents.
+        Find a field in a class or in its parents. A method with that name hides it.
         """
         for cls in self._get_mro(class_id):
             if f"{cls}.{name}" in self._function_ids:
                 return None
             if name in self._fields[cls]:
-                return self._get_variable_type(self._fields[cls][name])
+                return self._fields[cls][name]
 
         return None
 
@@ -548,31 +618,8 @@ class TypeResolver:
         Returns:
             ID of the class, or None for any other annotation, e.g. ``list[Repo]``.
         """
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            try:
-                return self._resolve_annotation(
-                    ast.parse(node.value.strip(), mode="eval").body, scope
-                )
-            except (SyntaxError, ValueError):
-                return None
-
-        members = None
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            members = [node.left, node.right]
-        elif isinstance(node, ast.Subscript):
-            name = (get_dotted_name(node.value) or "").rpartition(".")[2]
-            elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-            if name in UNION_TYPES:
-                members = elements
-            elif name in WRAPPER_TYPES:
-                members = elements[:1]
-
-        if members is not None:
-            types = {self._resolve_annotation(m, scope) for m in members if not _is_none(m)}
-            return types.pop() if len(types) == 1 else None
-
-        target = self.resolve_name(node, scope)
-        return target if target in self._class_ids else None
+        types = {self.resolve_class(member, scope) for member in _unpack_annotation(node)}
+        return types.pop() if len(types) == 1 else None
 
     def infer_type(self, node: ast.expr, scope: Scope) -> Optional[str]:
         """
@@ -591,7 +638,8 @@ class TypeResolver:
 
         if isinstance(node, ast.Attribute):
             owner = self.infer_type(node.value, scope)
-            return self._get_field_type(owner, node.attr) if owner else None
+            variable = self._find_field(owner, node.attr) if owner else None
+            return self._get_variable_type(variable) if variable else None
 
         if isinstance(node, ast.Call):
             return self.resolve_created_class(node, scope)
@@ -623,3 +671,194 @@ class TypeResolver:
             return self._module_variables.get(module, {}).get(name)
 
         return self._module_variables[scope.module].get(node.id)
+
+    def is_builtin(self, node: ast.expr, scope: Scope) -> bool:
+        """
+        Check whether an expression is the name of a built-in function or class.
+
+        Args:
+            node: Expression to check.
+            scope: Scope of the expression.
+
+        Returns:
+            True if the name is built into Python and the code does not redefine it.
+        """
+        return (
+            isinstance(node, ast.Name)
+            and hasattr(builtins, node.id)
+            and node.id not in scope.variables
+            and node.id not in self._imports[scope.module]
+            and node.id not in self._module_variables[scope.module]
+            and self.resolve_name(node, scope) is None
+        )
+
+    def _is_builtin_type(self, node: ast.expr, scope: Scope) -> bool:
+        """
+        Check whether an expression is a built-in class whose objects are built-in too.
+        """
+        return (
+            self.is_builtin(node, scope)
+            and node.id not in OPAQUE_BUILTINS
+            and isinstance(getattr(builtins, node.id), type)
+        )
+
+    def _is_external(self, node: ast.expr, scope: Scope) -> bool:
+        """
+        Check whether a plain or dotted name starts with an import from outside the project.
+        """
+        first = (get_dotted_name(node) or "").partition(".")[0]
+        local = scope.variables.get(first)
+        imported = self._imports[scope.module].get(first)
+        return bool(imported and imported.external and (local is None or local.is_imported))
+
+    def _get_class_origin(self, node: ast.expr, scope: Scope) -> Optional[UnresolvedReason]:
+        """
+        Determine where a class outside the project comes from.
+
+        Args:
+            node: Base class or a member of an annotation.
+            scope: Scope of the expression.
+
+        Returns:
+            ``BUILTIN`` or ``EXTERNAL``, or None if the origin is not known or the name only
+            serves for typing, e.g. ``Any`` or ``Protocol``.
+        """
+        if isinstance(node, ast.Subscript):
+            node = node.value
+        if self._is_builtin_type(node, scope):
+            return UnresolvedReason.BUILTIN
+        if not self._is_external(node, scope):
+            return None
+
+        first, dot, rest = get_dotted_name(node).partition(".")
+        target = f"{self._imports[scope.module][first].target}{dot}{rest}"
+        module, _, name = target.rpartition(".")
+        if module in TYPING_MODULES:
+            return UnresolvedReason.BUILTIN if name in TYPING_COLLECTIONS else None
+
+        return UnresolvedReason.EXTERNAL
+
+    def _collect_foreign_parents(self, class_id: str, node: ast.ClassDef, module: str) -> None:
+        """
+        Record the base classes that do not belong to the project.
+        """
+        scope = Scope(module)
+        for base in node.bases:
+            origin = self._get_class_origin(base, scope)
+            if origin == UnresolvedReason.EXTERNAL:
+                self._with_external_parent.add(class_id)
+            elif origin == UnresolvedReason.BUILTIN and isinstance(base, ast.Name):
+                parents = self._builtin_parents.setdefault(class_id, [])
+                parents.append(getattr(builtins, base.id))
+
+    def explain_missing_method(self, class_id: str, name: str) -> UnresolvedReason:
+        """
+        Determine why a method is not found in a project class and its parents.
+
+        Args:
+            class_id: ID of the class.
+            name: Name of the method.
+
+        Returns:
+            Where the method comes from, or ``UNKNOWN`` if that cannot be determined.
+        """
+        order = self._get_mro(class_id)
+
+        for cls in order:
+            if name in self._fields[cls]:
+                origin = self._get_variable_origin(self._fields[cls][name])
+                is_external = origin == UnresolvedReason.EXTERNAL
+                return UnresolvedReason.EXTERNAL if is_external else UnresolvedReason.UNKNOWN
+
+        if any(cls in self._with_external_parent for cls in order):
+            return UnresolvedReason.EXTERNAL
+
+        parents = [object, *(p for cls in order for p in self._builtin_parents.get(cls, []))]
+        if any(hasattr(parent, name) for parent in parents):
+            return UnresolvedReason.BUILTIN
+
+        return UnresolvedReason.UNKNOWN
+
+    def _get_variable_origin(self, variable: Variable) -> Optional[UnresolvedReason]:
+        """
+        Determine where the object in a variable or a field comes from.
+
+        The annotation decides if there is one. Otherwise all assigned values must have the
+        same origin.
+        """
+        if variable in self._origins:
+            return self._origins[variable]
+
+        self._origins[variable] = None
+        result = None
+
+        if variable.annotation:
+            node, scope = variable.annotation
+            origins = {self._get_class_origin(m, scope) for m in _unpack_annotation(node)}
+            result = origins.pop() if len(origins) == 1 else None
+        if result is None and not variable.is_param:
+            result = self._get_common_origin(variable.values)
+
+        self._origins[variable] = result
+        return result
+
+    def _get_common_origin(
+        self, values: Iterable[Tuple[Optional[ast.expr], Scope]]
+    ) -> Optional[UnresolvedReason]:
+        """
+        Get the origin shared by all values. ``None`` values are ignored.
+        """
+        origins = {
+            self.infer_origin(value, scope) if value else None
+            for value, scope in values
+            if not _is_none(value)
+        }
+        return origins.pop() if len(origins) == 1 else None
+
+    def infer_origin(self, node: ast.expr, scope: Scope) -> Optional[UnresolvedReason]:
+        """
+        Determine where an object that is not of a project class comes from.
+
+        Everything obtained from an external library counts as external, including the results
+        of its functions.
+
+        Args:
+            node: Expression that gives the object.
+            scope: Scope of the expression.
+
+        Returns:
+            ``BUILTIN`` or ``EXTERNAL``, or None if the origin is not known.
+        """
+        if isinstance(node, LITERALS) and not _is_none(node):
+            return UnresolvedReason.BUILTIN
+
+        if isinstance(node, ast.Name):
+            variable = self._find_variable(node, scope)
+            if variable:
+                return self._get_variable_origin(variable)
+            return UnresolvedReason.EXTERNAL if self._is_external(node, scope) else None
+
+        if isinstance(node, ast.Attribute):
+            owner = self.infer_type(node.value, scope)
+            if owner:
+                variable = self._find_field(owner, node.attr)
+                return self._get_variable_origin(variable) if variable else None
+
+        if isinstance(node, ast.Call) and self._is_builtin_type(node.func, scope):
+            return UnresolvedReason.BUILTIN
+
+        if isinstance(node, (ast.Attribute, ast.Call, ast.Await)):
+            source = node.func if isinstance(node, ast.Call) else node.value
+            is_external = self.infer_origin(source, scope) == UnresolvedReason.EXTERNAL
+            return UnresolvedReason.EXTERNAL if is_external else None
+
+        if isinstance(node, ast.NamedExpr):
+            return self.infer_origin(node.value, scope)
+
+        if isinstance(node, ast.IfExp):
+            return self._get_common_origin([(node.body, scope), (node.orelse, scope)])
+
+        if isinstance(node, ast.BoolOp):
+            return self._get_common_origin((value, scope) for value in node.values)
+
+        return None

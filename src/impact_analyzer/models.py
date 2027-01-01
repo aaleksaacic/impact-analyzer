@@ -48,10 +48,18 @@ class Relation:
             raise ValueError("lines are required for a CALLS relation")
 
 
+class UnresolvedReason(str, Enum):
+    BUILTIN = "BUILTIN"
+    EXTERNAL = "EXTERNAL"
+    NO_INIT = "NO_INIT"
+    UNKNOWN = "UNKNOWN"
+
+
 @dataclass(frozen=True)
 class UnresolvedCall:
     source: str
-    name: str
+    text: str
+    reason: UnresolvedReason
     file: str
     line: int
 

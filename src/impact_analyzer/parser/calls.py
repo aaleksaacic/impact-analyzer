@@ -5,7 +5,14 @@ Resolution of the calls between the functions of a project.
 import ast
 from typing import Dict, List, Optional, Set, Tuple
 
-from impact_analyzer.models import Class, Function, Relation, RelationType
+from impact_analyzer.models import (
+    Class,
+    Function,
+    Relation,
+    RelationType,
+    UnresolvedCall,
+    UnresolvedReason,
+)
 from impact_analyzer.parser.definitions import get_start_line
 from impact_analyzer.parser.files import ParsedFile
 from impact_analyzer.parser.imports import ImportedName
@@ -67,9 +74,51 @@ def _resolve_call(
         if owner:
             return types.find_method(owner, func.attr)
 
+        cls = types.resolve_class(func.value, scope)
+        method = types.find_method(cls, func.attr) if cls else None
+        if method:
+            return method
+
     created = types.resolve_created_class(call, scope)
     target = f"{created}.__init__" if created else types.resolve_name(func, scope)
     return target if target in function_ids else None
+
+
+def _explain_call(call: ast.Call, scope: Scope, types: TypeResolver) -> UnresolvedReason:
+    """
+    Determine why a call is not connected to a project function.
+
+    Args:
+        call: Call that could not be resolved.
+        scope: Scope of the call.
+        types: Resolver of names and types.
+
+    Returns:
+        ``BUILTIN`` for functions and methods built into Python, ``EXTERNAL`` for those from
+        outside the project, including the standard library, ``NO_INIT`` for the creation of an
+        object whose class does not define ``__init__``, and ``UNKNOWN`` for everything else.
+    """
+    func = call.func
+
+    if types.resolve_created_class(call, scope):
+        return UnresolvedReason.NO_INIT
+    if types.is_builtin(func, scope):
+        return UnresolvedReason.BUILTIN
+
+    if isinstance(func, ast.Attribute):
+        if _is_super(func.value):
+            owner = scope.owner
+        else:
+            owner = types.infer_type(func.value, scope) or types.resolve_class(func.value, scope)
+
+        if owner:
+            return types.explain_missing_method(owner, func.attr)
+        if types.is_builtin(func.value, scope):
+            return UnresolvedReason.BUILTIN
+        return types.infer_origin(func.value, scope) or UnresolvedReason.UNKNOWN
+
+    is_external = types.infer_origin(func, scope) == UnresolvedReason.EXTERNAL
+    return UnresolvedReason.EXTERNAL if is_external else UnresolvedReason.UNKNOWN
 
 
 def resolve_calls(
@@ -78,14 +127,13 @@ def resolve_calls(
     functions: List[Function],
     imports: Dict[str, Dict[str, ImportedName]],
     inheritance: List[Relation],
-) -> List[Relation]:
+) -> Tuple[List[Relation], List[UnresolvedCall]]:
     """
     Resolve the calls made in the functions of all parsed files.
 
     Supported are calls by name, calls through a module, the creation of objects and calls of
-    methods through ``self``, ``super()``, variables and class fields. Calls whose target
-    cannot be determined are left out, and so are calls outside functions. Calls in a nested
-    function belong to the outer one.
+    methods through ``self``, ``super()``, variables and class fields. Calls outside functions
+    are left out. Calls in a nested function belong to the outer one.
 
     Args:
         parsed_files: Parsed files of the project.
@@ -95,13 +143,15 @@ def resolve_calls(
         inheritance: ``INHERITS`` relations between the classes.
 
     Returns:
-        ``CALLS`` relations from the ID of a function to the ID of the function it calls, one
-        for each pair, with the lines of all its calls.
+        A pair with the ``CALLS`` relations and the calls that are not connected to a project
+        function. There is one relation for each pair of functions, with the lines of all its
+        calls, and one unresolved call for each place in the code.
     """
     types = TypeResolver(parsed_files, classes, functions, imports, inheritance)
     function_ids = {func.id for func in functions}
     by_position = {(func.file, func.start_line): func for func in functions}
     lines: Dict[Tuple[str, str], Set[int]] = {}
+    unresolved = []
 
     for p_file in parsed_files:
         for node in ast.walk(p_file.tree):
@@ -117,12 +167,25 @@ def resolve_calls(
                 if not isinstance(child, ast.Call):
                     continue
 
+                line = child.func.end_lineno
                 target = _resolve_call(child, scope, types, function_ids)
                 if target:
-                    line = child.func.end_lineno
                     lines.setdefault((func.id, target), set()).add(line)
+                    continue
 
-    return [
+                unresolved.append(
+                    UnresolvedCall(
+                        source=func.id,
+                        text=ast.unparse(child),
+                        reason=_explain_call(child, scope, types),
+                        file=p_file.file.id,
+                        line=line,
+                    )
+                )
+
+    relations = [
         Relation(RelationType.CALLS, source, target, tuple(sorted(call_lines)))
         for (source, target), call_lines in lines.items()
     ]
+
+    return relations, unresolved
