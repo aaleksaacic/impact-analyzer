@@ -103,9 +103,9 @@ def _should_skip(directory: Path) -> bool:
         any name, or a symbolic link, which could lead to an endless loop.
     """
     return (
-        directory.name in SKIPPABLE_DIRECTORIES or
-        directory.is_symlink() or
-        (directory / "pyvenv.cfg").is_file()
+        directory.name in SKIPPABLE_DIRECTORIES
+        or directory.is_symlink()
+        or (directory / "pyvenv.cfg").is_file()
     )
 
 

@@ -11,27 +11,27 @@ from impact_analyzer.parser.files import ParsedFile
 from impact_analyzer.parser.imports import ImportedName
 
 
-def _get_dotted_name(node: ast.expr) -> Optional[str]:
+def get_dotted_name(node: ast.expr) -> Optional[str]:
     """
-    Get the name of a base class as written in the code.
+    Get the name of a class or a function as written in the code.
 
     Type parameters are left out: ``Repo[Order]`` becomes ``Repo``.
 
     Args:
-        node: Expression from the list of base classes.
+        node: Expression that refers to the class or the function.
 
     Returns:
         The name, e.g. ``Base`` or ``repo.Base``, or None if the expression is not a plain
         name, e.g. a function call.
     """
     if isinstance(node, ast.Subscript):
-        return _get_dotted_name(node.value)
+        return get_dotted_name(node.value)
 
     if isinstance(node, ast.Name):
         return node.id
 
     if isinstance(node, ast.Attribute):
-        parent = _get_dotted_name(node.value)
+        parent = get_dotted_name(node.value)
         return f"{parent}.{node.attr}" if parent else None
 
     return None
@@ -71,7 +71,7 @@ def extract_inheritance(
                 continue
 
             for base in node.bases:
-                name = _get_dotted_name(base)
+                name = get_dotted_name(base)
                 if name is None:
                     continue
 

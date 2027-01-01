@@ -44,9 +44,7 @@ def _map_class_node(parent: str, file: str, node: ast.ClassDef) -> Class:
 
 
 def _map_func_node(
-    parent: str,
-    file: str,
-    node: ast.FunctionDef | ast.AsyncFunctionDef
+    parent: str, file: str, node: ast.FunctionDef | ast.AsyncFunctionDef
 ) -> Function:
     """
     Convert a function or method definition to its graph model.

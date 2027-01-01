@@ -82,7 +82,7 @@ def _get_base_module(node: ast.ImportFrom, package: str) -> Optional[str]:
     if parents > len(parts):
         return None
 
-    parts = parts[:len(parts) - parents]
+    parts = parts[: len(parts) - parents]
     if node.module:
         parts.append(node.module)
 

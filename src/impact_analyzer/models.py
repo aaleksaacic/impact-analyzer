@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -41,11 +41,11 @@ class Relation:
     type: RelationType
     source: str
     target: str
-    line: Optional[int]=None
+    lines: Tuple[int, ...] = ()
 
     def __post_init__(self):
-        if self.type == RelationType.CALLS and self.line is None:
-            raise ValueError("line is required for a CALLS relation")
+        if self.type == RelationType.CALLS and not self.lines:
+            raise ValueError("lines are required for a CALLS relation")
 
 
 @dataclass(frozen=True)
