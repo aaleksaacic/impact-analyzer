@@ -5,8 +5,9 @@ Dependency graph of the program code and impact analysis.
 The tool works with local projects. It stores the graph in Neo4j and uses an LLM that runs
 locally (Ollama) or in the cloud (Google Gemini).
 
-> **Status:** early development. The database, the settings and the basic CLI are in place;
-> the analysis itself is not implemented yet.
+> **Status:** early development. The database, the settings, the basic CLI and the code parser
+> are in place. The parser is only available from Python for now; storing the graph in Neo4j and
+> the impact analysis are not implemented yet.
 
 ## Requirements
 
@@ -82,21 +83,66 @@ To check GDS, run `RETURN gds.version()` in the Browser.
 >
 > `docker compose down -v` also deletes the volumes, **including all data**.
 
+## Parser
+
+`scan_project` reads all Python files of a project, without running them, and returns its code
+graph:
+
+```python
+from pathlib import Path
+
+from impact_analyzer.parser import scan_project
+
+result = scan_project(Path("tests/demo_project"))
+
+for relation in result.relations:
+    print(relation.type.value, relation.source, "->", relation.target, relation.lines)
+```
+
+The result contains the files, classes and functions, the relations between them, the unresolved
+calls and the files that could not be parsed.
+
+| Relation | Meaning |
+|---|---|
+| `CONTAINS` | a file contains a class or a function, a class contains a method or a class |
+| `IMPORTS` | a file imports another file of the project |
+| `INHERITS` | a class inherits another class of the project |
+| `CALLS` | a function calls another function, with the lines of all calls |
+
+Types are taken from annotations and from the places where objects are created. If the target of
+a call cannot be determined, it is not guessed. Every call inside a function that is not connected
+to a project function is listed in `unresolved_calls` with a reason:
+
+| Reason | Meaning |
+|---|---|
+| `BUILTIN` | built into Python, e.g. `print(x)` |
+| `EXTERNAL` | from outside the project, including the standard library |
+| `NO_INIT` | creates an object of a project class that does not define `__init__` itself |
+| `UNKNOWN` | the target cannot be determined |
+
+Known limits:
+
+- Calls outside functions are not recorded.
+- Return types of functions are not followed, so in `get_repo().save()` the call of `save` stays
+  unresolved.
+- An inherited `__init__` is not connected when an object is created.
+- Names from star imports are not resolved.
+
 ## Project structure
 
 ```
 src/impact_analyzer/
   cli.py          command line entry point
   config.py       settings
-  models.py       shared data models (planned)
+  models.py       shared data models
   sources/        reading local projects (planned)
-  parser/         code parsing (planned)
+  parser/         code parsing
   graph/          storing the graph in Neo4j (planned)
   queries/        graph queries (planned)
   simulation/     change impact simulation (planned)
   llm/            Ollama and Google clients (planned)
   tui/            terminal interface (planned)
-tests/            tests
+tests/            tests and the demo project they use
 docs/             documentation
 docker-compose.yml
 .env.example      template for .env
