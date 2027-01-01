@@ -266,3 +266,84 @@ def run(text: str, callback):
         ("Empty()", UnresolvedReason.NO_INIT),
         ("callback()", UnresolvedReason.UNKNOWN),
     }
+
+
+def test_repeated_definitions_have_unique_ids(tmp_path: Path):
+    code = """
+import sys
+def log(): pass
+class Order:
+    @property
+    def price(self): return 1
+    @price.setter
+    def price(self, value): log()
+if sys.platform == "win32":
+    class Lock:
+        def take(self): self.wait()
+        def wait(self): pass
+else:
+    class Lock:
+        def take(self): self.wait()
+        def wait(self): pass
+def run(): Lock().take()
+"""
+    result = scan_code(tmp_path, code)
+
+    assert [cls.id for cls in result.classes] == ["app.Order", "app.Lock", "app.Lock#2"]
+    assert [(func.id, func.start_line) for func in result.functions] == [
+        ("app.log", 3),
+        ("app.Order.price", 5),
+        ("app.Order.price#2", 7),
+        ("app.Lock.take", 11),
+        ("app.Lock.wait", 12),
+        ("app.Lock#2.take", 15),
+        ("app.Lock#2.wait", 16),
+        ("app.run", 17),
+    ]
+    assert get_pairs(result, RelationType.CONTAINS) == {
+        ("app.py", "app.log"),
+        ("app.py", "app.Order"),
+        ("app.py", "app.Lock"),
+        ("app.py", "app.Lock#2"),
+        ("app.py", "app.run"),
+        ("app.Order", "app.Order.price"),
+        ("app.Order", "app.Order.price#2"),
+        ("app.Lock", "app.Lock.take"),
+        ("app.Lock", "app.Lock.wait"),
+        ("app.Lock#2", "app.Lock#2.take"),
+        ("app.Lock#2", "app.Lock#2.wait"),
+    }
+    assert get_pairs(result, RelationType.CALLS) == {
+        ("app.Order.price#2", "app.log"),
+        ("app.Lock.take", "app.Lock.wait"),
+        ("app.Lock#2.take", "app.Lock#2.wait"),
+        ("app.run", "app.Lock.take"),
+    }
+
+
+def test_same_module_name_in_two_files_has_unique_ids(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("def run(): pass\n", encoding="utf-8")
+
+    result = scan_code(tmp_path, "def run(): pass\n")
+
+    assert {(func.id, func.file) for func in result.functions} == {
+        ("app.run", "app.py"),
+        ("app.run#2", "src/app.py"),
+    }
+
+
+def test_overload_signatures_are_skipped(tmp_path: Path):
+    code = """
+from typing import overload
+@overload
+def load(x: int) -> int: ...
+@overload
+def load(x: str) -> str: ...
+def load(x): return x
+def run(): load(1)
+"""
+    result = scan_code(tmp_path, code)
+
+    assert [(f.id, f.start_line) for f in result.functions] == [("app.load", 7), ("app.run", 8)]
+    assert get_pairs(result, RelationType.CALLS) == {("app.run", "app.load")}

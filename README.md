@@ -109,6 +109,11 @@ calls and the files that could not be parsed.
 | `INHERITS` | a class inherits another class of the project |
 | `CALLS` | a function calls another function, with the lines of all calls |
 
+The ID of a class or a function is its full name, e.g. `shop.repo.OrderRepo.save`. If the same name
+is defined more than once, such as a property and its setter, the first definition keeps the name
+and the next ones get a number: `shop.Order.price#2`. Calls lead to the first definition.
+Signatures marked with `@overload` are skipped.
+
 Types are taken from annotations and from the places where objects are created. If the target of
 a call cannot be determined, it is not guessed. Every call inside a function that is not connected
 to a project function is listed in `unresolved_calls` with a reason:
