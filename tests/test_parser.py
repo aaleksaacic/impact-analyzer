@@ -4,7 +4,7 @@ from typing import Set, Tuple
 import pytest
 
 from impact_analyzer.models import RelationType, ScanResult, UnresolvedReason
-from impact_analyzer.parser.scanner import scan_project
+from impact_analyzer.parser import scan_project
 
 DEMO_PROJECT = Path(__file__).parent / "demo_project"
 
